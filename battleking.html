@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>BATTLE KING: MERCENARY PROTOCOL</title>
+    <style>
+        :root { --bg: #050508; --cyan: #00f2ff; --pink: #ff0044; --gold: #facc15; }
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+        body { background: var(--bg); color: #fff; font-family: 'Segoe UI', sans-serif; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
+        
+        /* UI Polish */
+        #ui-top { 
+            height: 100px; background: linear-gradient(to bottom, #000, transparent); 
+            display: flex; justify-content: space-around; align-items: center; 
+            padding: 0 40px; z-index: 10;
+        }
+        .stat-group { text-align: center; }
+        .stat-label { font-size: 10px; color: var(--cyan); letter-spacing: 2px; text-transform: uppercase; margin-bottom: 5px; opacity: 0.7; }
+        .stat-val { font-size: 28px; font-weight: 900; font-family: 'Courier New'; text-shadow: 0 0 10px var(--cyan); }
+        
+        #ult-container { width: 150px; height: 6px; background: rgba(255,255,255,0.1); border-radius: 10px; overflow: hidden; margin-top: 8px; border: 1px solid #333; }
+        #ult-bar { width: 0%; height: 100%; background: var(--cyan); box-shadow: 0 0 15px var(--cyan); transition: width 0.3s; }
+
+        #game-container { flex: 1; position: relative; }
+        canvas { display: block; width: 100%; height: 100%; }
+
+        /* Vignette Effect */
+        #vignette { position: absolute; inset: 0; background: radial-gradient(circle, transparent 50%, rgba(0,0,0,0.8) 100%); pointer-events: none; }
+
+        #overlay { 
+            position: absolute; inset: 0; background: rgba(0,0,0,0.95); 
+            display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 100;
+        }
+        .title { font-size: 80px; font-weight: 900; color: var(--cyan); text-shadow: 0 0 30px var(--cyan); font-style: italic; letter-spacing: -2px; }
+        button { 
+            background: var(--cyan); color: #000; border: none; padding: 20px 60px; 
+            font-size: 22px; font-weight: 900; cursor: pointer; border-radius: 2px;
+            transition: 0.2s; box-shadow: 0 0 20px var(--cyan); margin-top: 30px;
+        }
+        button:hover { transform: translateY(-5px); background: #fff; box-shadow: 0 0 40px #fff; }
+    </style>
+</head>
+<body>
+
+<div id="ui-top">
+    <div class="stat-group"><div class="stat-label">WAVE</div><div class="stat-val" id="u-rnd">1</div></div>
+    <div class="stat-group"><div class="stat-label">HEALTH</div><div class="stat-val" id="u-hp" style="color:var(--pink); text-shadow:0 0 10px var(--pink)">100</div></div>
+    <div class="stat-group"><div class="stat-label">ARMAMENT</div><div class="stat-val" id="u-wpn">Fists</div></div>
+    <div class="stat-group">
+        <div class="stat-label">ULTIMATE CORE</div>
+        <div id="ult-container"><div id="ult-bar"></div></div>
+    </div>
+</div>
+
+<div id="game-container">
+    <canvas id="canvas"></canvas>
+    <div id="vignette"></div>
+    <div id="overlay">
+        <h1 class="title">BATTLE KING</h1>
+        <p style="letter-spacing: 5px; color: #555;">MERCENARIES ACTIVE // TARGET: YOU</p>
+        <button onclick="startGame()">EXECUTE MISSION</button>
+    </div>
+</div>
+
+<script>
+const cvs = document.getElementById('canvas');
+const ctx = cvs.getContext('2d');
+
+const WEAPONS = [
+    { name: "FISTS", dmg: 15, range: 65, pS: 0, color: '#aaa' },
+    { name: "KATANA", dmg: 45, range: 95, pS: 0, color: '#fff' },
+    { name: "PLASMA GUN", dmg: 35, range: 450, pS: 18, color: '#00f2ff' },
+    { name: "STORM RIFLE", dmg: 22, range: 500, pS: 22, color: '#facc15' },
+    { name: "HELLFIRE RPG", dmg: 180, range: 600, pS: 10, color: '#ff0044', radius: 150 }
+];
+
+let Game = { 
+    active: false, round: 1, entities: [], bullets: [], obstacles: [], 
+    items: [], effects: [], keys: {}, player: null, spawning: false, 
+    shake: 0, slowMo: 1.0 
+};
+
+window.addEventListener('keydown', e => Game.keys[e.code] = true);
+window.addEventListener('keyup', e => Game.keys[e.code] = false);
+
+class Particle {
+    constructor(x, y, color, size=4) {
+        this.x = x; this.y = y;
+        this.vx = (Math.random() - 0.5) * 12; this.vy = (Math.random() - 0.5) * 12;
+        this.life = 1.0; this.color = color; this.size = size;
+    }
+    update() { this.x += this.vx * Game.slowMo; this.y += this.vy * Game.slowMo; this.life -= 0.03; }
+    draw() {
+        ctx.globalAlpha = this.life; ctx.fillStyle = this.color;
+        ctx.fillRect(this.x, this.y, this.size, this.size); ctx.globalAlpha = 1;
+    }
+}
+
+class Item {
+    constructor(x, y, type) { Object.assign(this, { x, y, type, w: 24, h: 24, rot: 0 }); }
+    draw() {
+        this.rot += 0.05;
+        ctx.save(); ctx.translate(this.x+12, this.y+12); ctx.rotate(this.rot);
+        if(this.type === 'heal') { ctx.fillStyle = "#00ff00"; ctx.fillRect(-10,-10,20,20); ctx.fillStyle="#fff"; ctx.fillRect(-2,-8,4,16); ctx.fillRect(-8,-2,16,4); }
+        else if(this.type === 'speed') { ctx.fillStyle = "#ffff00"; ctx.beginPath(); ctx.moveTo(0,-12); ctx.lineTo(-10,2); ctx.lineTo(0,2); ctx.lineTo(0,12); ctx.lineTo(10,-2); ctx.lineTo(0,-2); ctx.fill(); }
+        else { ctx.strokeStyle = "#00f2ff"; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(0,0,10,0,Math.PI*2); ctx.stroke(); }
+        ctx.restore();
+    }
+}
+
+class Bullet {
+    constructor(x, y, vx, vy, wpn, owner) { Object.assign(this, { x, y, vx, vy, wpn, owner, d: 0, a: true }); }
+    update() {
+        this.x += this.vx * Game.slowMo; this.y += this.vy * Game.slowMo; this.d += Math.hypot(this.vx, this.vy);
+        if (this.d > this.wpn.range) this.a = false;
+        
+        Game.obstacles.forEach(o => { if (this.a && this.x > o.x && this.x < o.x + o.w && this.y > o.y && this.y < o.y + o.h) { o.hp -= this.wpn.dmg; this.a = false; }});
+        
+        Game.entities.forEach(e => { 
+            if (this.a && e !== this.owner && !e.avoiding && e.z < 20 && Math.hypot(this.x-(e.x+15), this.y-(e.y+15)) < 20) { 
+                // PREVENT ENEMIES FROM HARMING EACH OTHER
+                if (!this.owner.isP && !e.isP) return; 
+                
+                if (e.shield <= 0) e.takeDmg(this.wpn.dmg, this.owner); 
+                this.a = false; 
+            }
+        });
+
+        if (!this.a && this.wpn.radius) {
+            Game.shake = 20;
+            Game.entities.forEach(e => { 
+                // ONLY DAMAGE IF OWNER IS PLAYER OR TARGET IS PLAYER
+                if (!this.owner.isP && !e.isP) return;
+                if(Math.hypot(this.x-(e.x+15), this.y-(e.y+15)) < this.wpn.radius) e.takeDmg(this.wpn.dmg, this.owner); 
+            });
+        }
+    }
+}
+
+class Entity {
+    constructor(x, y, isP) { 
+        Object.assign(this, { 
+            x, y, isP, hp: 100, wL: 0, fCD: 0, face: { x: 1, y: 0 }, 
+            ult: 0, spd: 5, spdTimer: 0, z: 0, dz: 0, avoiding: false, avoidCD: 0, shield: 0
+        }); 
+    }
+    takeDmg(a, atk) { 
+        if(this.avoiding || this.shield > 0) return;
+        this.hp -= a; if(this.isP) Game.shake = 10;
+        for(let i=0; i<8; i++) Game.effects.push(new Particle(this.x+15, this.y+15, this.isP ? "#00f2ff" : "#ff0044"));
+        if(atk?.isP) atk.ult = Math.min(100, atk.ult + a * 1.2); 
+    }
+    attack() {
+        if (this.fCD > 0) return;
+        let w = WEAPONS[this.wL]; this.fCD = 20;
+        if (w.pS === 0) {
+            let tx = this.x + 15 + this.face.x * 45; let ty = this.y + 15 + this.face.y * 45;
+            Game.entities.forEach(e => { 
+                // PREVENT ENEMIES FROM HARMING EACH OTHER
+                if (!this.isP && !e.isP) return;
+                if(e !== this && Math.hypot(tx-(e.x+15), ty-(e.y+15)) < 50) e.takeDmg(w.dmg, this); 
+            });
+            Game.obstacles.forEach(o => { if(Math.hypot(tx-(o.x+22), ty-(o.y+22)) < 50) o.hp -= w.dmg; });
+        } else {
+            Game.bullets.push(new Bullet(this.x+15, this.y+15, this.face.x * w.pS, this.face.y * w.pS, w, this));
+        }
+    }
+    draw() {
+        ctx.save(); ctx.translate(this.x, this.y - this.z);
+        if (this.avoiding) ctx.globalAlpha = 0.3;
+        if (this.shield > 0) { ctx.strokeStyle = "#00f2ff"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(15,15,25,0,Math.PI*2); ctx.stroke(); }
+        ctx.fillStyle = this.isP ? "#00f2ff" : "#ff0044";
+        ctx.shadowBlur = 15; ctx.shadowColor = ctx.fillStyle;
+        ctx.fillRect(0, 0, 30, 30); ctx.restore();
+        ctx.fillStyle = "rgba(255,255,255,0.1)"; ctx.fillRect(this.x, this.y-this.z-12, 30, 4);
+        ctx.fillStyle = this.isP ? "#00f2ff" : "#ff0044"; ctx.fillRect(this.x, this.y-this.z-12, 30 * (this.hp/100), 4);
+    }
+}
+
+function spawnRound() {
+    Game.spawning = true; Game.player.x = cvs.width/2; Game.player.y = cvs.height/2;
+    Game.entities = [Game.player]; Game.obstacles = []; Game.bullets = []; Game.items = [];
+    let eCount = 2 + Game.round; 
+    for(let i=0; i<eCount; i++) Game.entities.push(new Entity(Math.random()*cvs.width, Math.random()*cvs.height, false));
+    for(let i=0; i<12; i++) Game.obstacles.push({x: Math.random()*(cvs.width-60), y: Math.random()*(cvs.height-60), w:50, h:50, hp:40, draw: function() {
+        ctx.strokeStyle = "rgba(0, 242, 255, 0.2)"; ctx.lineWidth = 2; ctx.strokeRect(this.x, this.y, 50, 50);
+        ctx.fillStyle = "rgba(0, 242, 255, 0.05)"; ctx.fillRect(this.x+5, this.y+5, 40, 40);
+    }});
+    document.getElementById('u-rnd').innerText = Game.round;
+    setTimeout(() => Game.spawning = false, 500);
+}
+
+function startGame() {
+    cvs.width = window.innerWidth; cvs.height = window.innerHeight;
+    Game.round = 1; Game.active = true; Game.player = new Entity(0,0,true);
+    document.getElementById('overlay').style.display = 'none';
+    spawnRound(); loop();
+}
+
+function loop() {
+    if (!Game.active) return;
+    if (Game.slowMo < 1.0) Game.slowMo += 0.02;
+    
+    ctx.save();
+    if (Game.shake > 0) { ctx.translate((Math.random()-0.5)*Game.shake, (Math.random()-0.5)*Game.shake); Game.shake *= 0.9; }
+    
+    ctx.fillStyle = "#050508"; ctx.fillRect(0,0,cvs.width,cvs.height);
+    const p = Game.player;
+
+    if (Game.keys['KeyK'] && p.z === 0) p.dz = 12;
+    if (Game.keys['KeyL'] && p.avoidCD === 0) { p.avoiding = true; p.avoidCD = 30; }
+    
+    let curS = (p.spdTimer > 0 ? 9 : 5) * (p.avoiding ? 1.8 : 1) * Game.slowMo;
+    let mx=0, my=0;
+    if (Game.keys['KeyW']) my=-1; if (Game.keys['KeyS']) my=1;
+    if (Game.keys['KeyA']) mx=-1; if (Game.keys['KeyD']) mx=1;
+    if (mx||my) { let m = Math.hypot(mx,my); p.face={x:mx/m, y:my/m}; p.x+=p.face.x*curS; p.y+=p.face.y*curS; }
+    if (Game.keys['KeyJ']) p.attack();
+    if (Game.keys['KeyO'] && p.ult >= 100) { 
+        p.ult=0; Game.shake=40; Game.entities.forEach(e => { if(!e.isP) e.takeDmg(150, p); }); 
+        for(let i=0; i<40; i++) Game.effects.push(new Particle(p.x+15, p.y+15, "#00f2ff", 10));
+    }
+
+    Game.items = Game.items.filter(it => {
+        it.draw();
+        if (Math.hypot(p.x+15-(it.x+12), p.y+15-(it.y+12)) < 35) {
+            if(it.type==='heal') p.hp=Math.min(100, p.hp+40);
+            else if(it.type==='speed') p.spdTimer=400;
+            else p.shield = 300;
+            return false;
+        }
+        return true;
+    });
+
+    Game.obstacles = Game.obstacles.filter(o => {
+        if (o.hp <= 0) {
+            let r = Math.random();
+            if(r<0.25) Game.items.push(new Item(o.x+15, o.y+15, 'heal'));
+            else if(r<0.45) Game.items.push(new Item(o.x+15, o.y+15, 'speed'));
+            else if(r<0.55) Game.items.push(new Item(o.x+15, o.y+15, 'shield'));
+            Game.entities.forEach(ent => { if(Math.hypot(ent.x-o.x, ent.y-o.y)<80 && ent.wL<4) ent.wL++; });
+            return false;
+        }
+        o.draw(); return true;
+    });
+
+    Game.bullets.forEach(b => { b.update(); ctx.fillStyle=b.wpn.color; ctx.fillRect(b.x-3, b.y-3, 6, 6); });
+    Game.bullets = Game.bullets.filter(b => b.a);
+    Game.effects.forEach(ef => { ef.update(); ef.draw(); });
+    Game.effects = Game.effects.filter(ef => ef.life > 0);
+
+    for(let i=0; i<Game.entities.length; i++) {
+        let e = Game.entities[i];
+        if (!e.isP) {
+            let d = Math.hypot(p.x-e.x, p.y-e.y); e.face = {x:(p.x-e.x)/d, y:(p.y-e.y)/d};
+            if(d>40) { e.x+=e.face.x*2.5*Game.slowMo; e.y+=e.face.y*2.5*Game.slowMo; }
+            if(Math.random()<0.02) e.attack();
+        }
+        for(let j=i+1; j<Game.entities.length; j++) {
+            if (Game.entities[i].z < 10 && Game.entities[j].z < 10) {
+                let dx = (Game.entities[i].x-Game.entities[j].x), dy = (Game.entities[i].y-Game.entities[j].y), dist = Math.hypot(dx,dy);
+                if(dist<30 && dist>0) { let ov = 31-dist; Game.entities[i].x+=dx/dist*ov/2; Game.entities[i].y+=dy/dist*ov/2; Game.entities[j].x-=dx/dist*ov/2; Game.entities[j].y-=dy/dist*ov/2; }
+            }
+        }
+        if(e.z>0 || e.dz!==0) { e.z+=e.dz*Game.slowMo; e.dz-=0.6*Game.slowMo; if(e.z<0){e.z=0; e.dz=0;} }
+        if(e.avoidCD>0){ e.avoidCD--; if(e.avoidCD<15) e.avoiding=false; }
+        if(e.shield>0) e.shield--; e.fCD--; e.draw();
+    }
+
+    ctx.restore();
+    Game.entities = Game.entities.filter(e => e.hp > 0);
+    if (Game.entities.length === 1 && !Game.spawning) { Game.round++; Game.slowMo = 0.2; spawnRound(); }
+    
+    document.getElementById('u-hp').innerText = Math.max(0, Math.ceil(p.hp));
+    document.getElementById('u-wpn').innerText = WEAPONS[p.wL].name;
+    document.getElementById('ult-bar').style.width = p.ult + "%";
+
+    if (p.hp <= 0) { Game.active = false; document.getElementById('overlay').style.display = 'flex'; }
+    else { requestAnimationFrame(loop); }
+}
+</script>
+</body>
+</html>
